@@ -147,7 +147,17 @@ class Usage(Exception):
 
 
 class EnvProblem(Exception):
-    """No git, no directory, no repo, or git itself failed. Exit 1."""
+    """No git, no directory, no repo, or git itself failed. Exit 1.
+
+    `advice` is an optional second line with a fix, mirroring Usage.advice: the
+    message states the literal problem (`no such directory: help`) and the
+    advice points at the thing the user almost certainly meant (`did you mean
+    --help?`). Default None, so every existing raise is unchanged.
+    """
+
+    def __init__(self, message, advice=None):
+        Exception.__init__(self, message)
+        self.advice = advice
 
 
 # --------------------------------------------------------------------------
@@ -424,6 +434,22 @@ LONG_OPTIONS = ("--weeks", "--all", "--author", "--ascii", "--color",
                 "--no-color", "--help", "--version")
 
 
+# difflib scores candidates on letters and has no sense of meaning, so it will
+# confidently advise an option whose sense is the *opposite* of what was typed.
+# `--ansi` reads as "turn ANSI colour on" and scores 0.667 against `ascii`,
+# whose flag turns block glyphs *off* -- the inverse intent, and the one pair
+# two day-036..080 review passes kept naming as actively misleading (#133 item
+# 4). No stdlib measure sees that inversion, so the pair is named here and the
+# suggestion suppressed: the typed token falls through to main()'s
+# "; try: git-mood --help" tail, which reaches --color and --ascii both without
+# pointing at the wrong one. A map keyed by the *typed* stem and valued by the
+# stem whose suggestion to suppress, so the block is exact -- it fires only when
+# `ansi`'s letter-closest match is `ascii`, never muting a future option that
+# would legitimately be the near miss, and never touching a genuine misspelling
+# like `--colr` -> `--color`.
+MISLEADING_NEAR = {"ansi": "ascii"}
+
+
 def nearest_option(flag):
     """The long option `flag` is a near miss for, or None.
 
@@ -461,6 +487,12 @@ def nearest_option(flag):
     import difflib
     near = difflib.get_close_matches(stem, stems, 2, 0.6)
     if not near:
+        return None
+    if MISLEADING_NEAR.get(stem) == near[0]:
+        # near[0] is difflib's letter-closest match; this pair means the
+        # opposite of what was typed, so say nothing rather than the antonym
+        # (MISLEADING_NEAR). Checked before the tie test: the suppression is
+        # about this best match, whether or not a second candidate ties it.
         return None
     if len(near) == 2:
         # Candidate as seq1, typed as seq2, matching get_close_matches; the
@@ -672,7 +704,14 @@ def check_directory(path, label=None):
     try:
         os.stat(path)
     except FileNotFoundError:
-        raise EnvProblem(env_line("no such directory: ", label))
+        # `git-mood help` lands here: `help` is read as a path (parse_args is
+        # deliberately filesystem-free, so it cannot tell a subcommand from a
+        # directory), and git/npm/docker all take `help`, so a stranger types
+        # it. The hint is attached only here, in the branch that has just
+        # proved `help` is not a real directory -- a genuine ./help charts
+        # normally and is never shadowed (#133 item 6).
+        advice = "did you mean --help?" if label == "help" else None
+        raise EnvProblem(env_line("no such directory: ", label), advice)
     except NotADirectoryError:
         raise EnvProblem(env_line("not a directory: ", label))
     except PermissionError:
@@ -1646,6 +1685,10 @@ def main(argv):
         return EXIT_USAGE
     except EnvProblem as exc:
         write(sys.stderr, "%s: %s\n" % (PROG, exc), ascii_)
+        if exc.advice:
+            # A second line with the fix, same shape as Usage's advice line
+            # above. Only `git-mood help` sets it today (check_directory).
+            write(sys.stderr, "%s: %s\n" % (PROG, exc.advice), ascii_)
         return EXIT_ENV
     except KeyboardInterrupt:
         return EXIT_INTERRUPT
