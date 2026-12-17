@@ -97,6 +97,7 @@ MAX_WEEKS = 520
 GUTTER = 8           # width of the "tempo   " / "clock   " label column
 INDENT = " " * GUTTER
 SPARK_COLS = 52       # sparkline never grows past this; it buckets instead
+TEMPO_ROWS = 4        # the tempo bar chart's height, in text rows
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 RULER = "0  3  6  9  12 15 18 21 "   # exactly 24 columns, one per hour
 
@@ -1208,6 +1209,48 @@ def spark_glyph(value, top, g):
     return ramp_glyph(value, top, g["spark"])
 
 
+def spark_bars(columns, top, rows, g):
+    """The tempo sparkline as `rows` text rows, a vertical bar chart drawn
+    top row first, so the chart carries real height against its captions
+    instead of a lone line under three (#166 item 7 / #144 item 7).
+
+    Each column's height is quantized against the panel's own maximum, exactly
+    as the one-row `spark_glyph` is, into `rows * len(ramp)` steps: a column at
+    the peak fills every row, and a column with any commits at all shows at
+    least one step, so a short week is never drawn as nothing. The block ramp
+    fills a cell from its bottom edge, so stacking whole blocks under a partial
+    top cell reads as one bar; the ASCII ramp has no such geometry, so its full
+    cells below the top take the ramp's tallest glyph. A week with no commits
+    keeps the one-row panel's low-ink zero glyph, on the baseline row only, so
+    an empty week reads as empty rather than vanishing.
+
+    Returned rows are right-trimmed of the blank cells a short column leaves
+    above it; interior blanks (a lull between two busy columns) are spaces and
+    stay. The peak column reaches full height, so the top row is never empty.
+    """
+    ramp = g["spark"]
+    steps = rows * len(ramp)
+    grid = []          # grid[r] is text row r, counted from the bottom (r=0)
+    for _ in range(rows):
+        grid.append([])
+    for _, _, value in columns:
+        if top <= 0 or value <= 0:
+            filled = 0
+        else:
+            filled = int(math.ceil(value * steps / float(top)))
+            filled = min(max(filled, 1), steps)
+        for r in range(rows):
+            got = filled - r * len(ramp)
+            if got >= len(ramp):
+                cell = ramp[-1]                       # a full cell
+            elif got <= 0:
+                cell = g["spark_zero"] if (r == 0 and value <= 0) else " "
+            else:
+                cell = ramp[got - 1]                  # a partial top cell
+            grid[r].append(cell)
+    return ["".join(grid[r]).rstrip() for r in range(rows - 1, -1, -1)]
+
+
 def gutter(label):
     return label.ljust(GUTTER)
 
@@ -1327,7 +1370,7 @@ def render_tempo(weekly, start, clamped, today, ink, g):
     size = int(math.ceil(nweeks / float(SPARK_COLS)))
     columns = bucket_columns(weekly, size)
     top = max(c[2] for c in columns)
-    bar = "".join(spark_glyph(c[2], top, g) for c in columns)
+    bar_rows = spark_bars(columns, top, TEMPO_ROWS, g)
 
     # Caption the peak *column* a reader can point at, but only when there is
     # one: on a flat repo every column ties and max() would pick the oldest,
@@ -1354,8 +1397,12 @@ def render_tempo(weekly, start, clamped, today, ink, g):
     width = count(size, "week")
     if columns and columns[0][1] != size:
         width += ", the leftmost (oldest) %d" % columns[0][1]
-    lines = [
-        ink.dim(gutter("tempo")) + bar,
+    # The gutter label sits on the top bar row; the rows below it indent to
+    # the same column so the chart stands as one block. The bars themselves
+    # are left undimmed, exactly as the one-row sparkline was.
+    lines = [ink.dim(gutter("tempo")) + bar_rows[0]]
+    lines += [INDENT + row for row in bar_rows[1:]]
+    lines += [
         ink.dim(INDENT + "one column = %s%s%s commits/week"
                 % (width, g["sep"], per_week(sum(weekly), nweeks))),
         ink.dim(INDENT + peak_line),
