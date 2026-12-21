@@ -105,7 +105,14 @@ GLYPHS = {
     "spark": "▁▂▃▄▅▆▇█",
     "spark_zero": "·",
     "grid_zero": "·",
-    "grid": "░▒▓█",
+    # The clock ramp climbs by solid filled squares into the full block, not the
+    # ░▒▓ shade blocks, which DejaVu Sans Mono stipples into dithered speckle so
+    # the whole punch card reads as static (#172 / #144 item 8). The square ramp
+    # paints a per-cell mark of growing weight the way the tempo bars (spark)
+    # already use the solid block ramp — low cells are small marks, the busiest
+    # fill solid like █. Four steps, monotone in height (▪<◼<■<█), each distinct
+    # from grid_zero. Keep it exactly four long: cell_glyph indexes it by step.
+    "grid": "▪◼■█",
     "rule": "─",
     "sep": " · ",
     "arrow": "→",
