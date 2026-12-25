@@ -1483,6 +1483,12 @@ def render_tempo(weekly, start, clamped, today, ink, g):
 
 def render_clock(grid, ink, g):
     top = max(max(row) for row in grid)
+    # The marginal to the right of each row totals that weekday and bars it
+    # against the busiest weekday, not the busiest hour: the heatmap's `top`
+    # answers a different question. Both guard against zero on an empty repo.
+    totals = [sum(row) for row in grid]
+    busiest = max(totals)
+    width = len("{:,}".format(busiest))   # the count column, right-aligned
     lines = [ink.dim((gutter("clock") + "     " + RULER).rstrip())]
     for index, day in enumerate(DAYS):
         # Hours 00:00-05:59 carry the accent color. Only cells that hold
@@ -1492,7 +1498,12 @@ def render_clock(grid, ink, g):
         for hour, value in enumerate(grid[index]):
             glyph = cell_glyph(value, top, g)
             cells.append(ink.accent(glyph) if hour < 6 and value else glyph)
-        lines.append(ink.dim(INDENT + day + "  ") + "".join(cells))
+        # Two spaces off the grid, then the neutral-ink bar and this weekday's
+        # own count, right-aligned so the counts stack. The bar is left plain,
+        # exactly as the tempo bars are, so the 00-05 teal stays the heatmap's.
+        marginal = "  %s %s" % (hbar(totals[index], busiest, CLOCK_BAR, g),
+                                "{:,}".format(totals[index]).rjust(width))
+        lines.append(ink.dim(INDENT + day + "  ") + "".join(cells) + marginal)
     # The "teal = 00-05" clause prints only when something is actually tinted
     # (color emitted is necessary but not sufficient), so `tinted` tests the
     # same condition the loop tints on. The clause costs 15 cells and drops
@@ -1507,6 +1518,11 @@ def render_clock(grid, ink, g):
     lines.append(ink.dim(key))
     lines.append(ink.dim(INDENT + "author-local time, exactly as recorded "
                                   "in each commit"))
+    # Name the marginal once, honestly: the bar on each row is that weekday's
+    # own total, and the busiest weekday is the one drawn full.
+    lines.append(ink.dim(INDENT + "row bar" + g["sep"]
+                         + "that weekday's own total" + g["sep"]
+                         + "busiest fills"))
     return lines
 
 
