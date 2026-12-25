@@ -98,6 +98,7 @@ GUTTER = 8           # width of the "tempo   " / "clock   " label column
 INDENT = " " * GUTTER
 SPARK_COLS = 52       # sparkline never grows past this; it buckets instead
 TEMPO_ROWS = 4        # the tempo bar chart's height, in text rows
+CLOCK_BAR = 10        # cells in the clock's per-weekday marginal bar (<=10)
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 RULER = "0  3  6  9  12 15 18 21 "   # exactly 24 columns, one per hour
 
@@ -113,6 +114,13 @@ GLYPHS = {
     # fill solid like █. Four steps, monotone in height (▪<◼<■<█), each distinct
     # from grid_zero. Keep it exactly four long: cell_glyph indexes it by step.
     "grid": "▪◼■█",
+    # The clock's per-weekday marginal draws a horizontal bar, scaled so the
+    # busiest weekday fills it. Unlike the vertical cell/spark ramps this one
+    # fills a cell from its LEFT edge, so whole left-blocks stack into one bar
+    # with an eighth-resolution partial tail: ▏▎▍▌▋▊▉█, left one-eighth up to
+    # the full block, exactly eight long so hbar() can index it by eighths. The
+    # bar is neutral ink like the tempo bars, never the 00-05 teal accent.
+    "hbar": "▏▎▍▌▋▊▉█",
     "rule": "─",
     "sep": " · ",
     "arrow": "→",
@@ -126,6 +134,11 @@ ASCII_GLYPHS = {
     "spark_zero": ".",
     "grid_zero": ".",
     "grid": "-=+#",
+    # No partial-eighth geometry under --ascii, so the horizontal bar is a
+    # plain fill of whole cells: one glyph, '#', with space padding to the
+    # right. Kept a one-character ramp so hbar() rounds to whole cells here and
+    # to eighths with the block ramp, from the same code. No char above U+007F.
+    "hbar": "#",
     "rule": "-",
     "sep": " | ",
     "arrow": "->",
@@ -1256,6 +1269,35 @@ def spark_bars(columns, top, rows, g):
                 cell = ramp[got - 1]                  # a partial top cell
             grid[r].append(cell)
     return ["".join(grid[r]).rstrip() for r in range(rows - 1, -1, -1)]
+
+
+def hbar(value, top, width, g):
+    """A horizontal bar `width` cells wide, scaled so `top` fills every cell.
+
+    The marginal to the right of each clock row: the busiest weekday reaches
+    the full `width`, the rest in proportion. The block ramp fills a cell from
+    its left edge, so whole full blocks stack with an eighth-resolution partial
+    tail; the ASCII ramp is one glyph, so it rounds to whole cells. Any weekday
+    with commits at all shows at least one step, so a quiet day is never drawn
+    as empty, and the bar is padded with spaces to the full `width` so the
+    counts to its right line up in a column.
+
+    `top <= 0` (an empty repo / nothing to chart) yields a blank bar rather
+    than dividing by zero, exactly as the cell ramp returns its zero glyph.
+    """
+    ramp = g["hbar"]
+    if value <= 0 or top <= 0:
+        return " " * width
+    eighths = len(ramp)                       # 8 for the block ramp, 1 ASCII
+    units = width * eighths
+    filled = int(math.ceil(value * units / float(top)))
+    filled = min(max(filled, 1), units)
+    full, rem = divmod(filled, eighths)
+    cells = ramp[-1] * full
+    if rem:
+        cells += ramp[rem - 1]
+        full += 1
+    return cells + " " * (width - full)
 
 
 def gutter(label):
