@@ -19,6 +19,7 @@ tests can see those failures rather than passing vacuously.
 """
 
 import os
+import re
 import sys
 import types
 import unittest
@@ -28,9 +29,17 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import git_mood as gm  # noqa: E402
 
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
 
 def width(s):
     return gm.display_width(s)
+
+
+def printed(s):
+    """Visible columns of a line: ANSI color escapes occupy no cells, exactly as
+    the renderer measures its width budgets on the pre-color text."""
+    return gm.display_width(_ANSI.sub("", s))
 
 
 def lone_dot_stub(s):
@@ -209,6 +218,43 @@ class FitInvariants(unittest.TestCase):
                         "fit(%r, %d) did not return the whole fitting string"
                         % (s, cells))
         gm.ASCII_OUT = False
+
+
+def clock_grid(busiest_total):
+    """A 7x24 grid whose busiest weekday reaches `busiest_total`, spread across
+    its hours, with the other rows carrying smaller totals and one empty row --
+    the shape that stresses the per-weekday marginal's bar and count column."""
+    grid = [[0] * 24 for _ in range(7)]
+    totals = [busiest_total, busiest_total // 2, busiest_total // 3,
+              0, 7, 1, busiest_total // 5]
+    for i, total in enumerate(totals):
+        for k in range(total):
+            grid[i][k % 24] += 1
+    return grid
+
+
+class ClockWidthBound(unittest.TestCase):
+    def test_every_clock_line_within_80_cells(self):
+        # The marginal (#day125) adds a bar and a right-aligned count to each
+        # row; worst case is a three-digit busiest weekday behind a full bar.
+        # A few larger scales are kept as a margin, though no window reaches
+        # them: the bound must hold on the arithmetic, not on today's repo.
+        for g in (gm.GLYPHS, gm.ASCII_GLYPHS):
+            for busiest in (999, 1234, 50_000):
+                lines = gm.render_clock(clock_grid(busiest), gm.Ink(False), g)
+                for line in lines:
+                    self.assertLessEqual(
+                        width(line), 80,
+                        "clock line %r is %d cells (busiest=%d)"
+                        % (line, width(line), busiest))
+
+    def test_clock_lines_within_80_with_color(self):
+        # Color wrapping adds escape codes, not printed cells; display_width
+        # ignores them, so the bound must still hold with ink enabled.
+        for g in (gm.GLYPHS, gm.ASCII_GLYPHS):
+            lines = gm.render_clock(clock_grid(999), gm.Ink(True), g)
+            for line in lines:
+                self.assertLessEqual(printed(line), 80)
 
 
 class NegativeControls(unittest.TestCase):
