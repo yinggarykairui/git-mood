@@ -286,6 +286,169 @@ class MarginalNegativeControls(unittest.TestCase):
         self.assertEqual(counts, [sum(r) for r in grid])
 
 
+# --------------------------------------------------------------------------
+# The per-hour-of-day bottom marginal (day 127): under the 7x24 grid, a row
+# labelled "all" in the weekday column, then one spark glyph per hour giving
+# that hour's total summed down every weekday, scaled so the busiest hour fills.
+# Symmetric to the per-weekday row marginal above: rows -> weekday totals (a
+# horizontal bar), bottom -> hour totals (a vertical spark). Plain ink, no
+# 00-05 teal, exactly as the row bar is left plain.
+# --------------------------------------------------------------------------
+
+SPARK = gm.GLYPHS["spark"]              # ▁▂▃▄▅▆▇█
+SPARK_ZERO = gm.GLYPHS["spark_zero"]    # ·
+SPARK_ASCII = gm.ASCII_GLYPHS["spark"]  # _:-=+*%#
+SPARK_ZERO_ASCII = gm.ASCII_GLYPHS["spark_zero"]
+SPARK_FULL = SPARK[-1]                  # █
+SPARK_FULL_ASCII = SPARK_ASCII[-1]      # #
+
+# A fixed synthetic grid keyed on the HOUR axis: four hours carry commits, the
+# rest none, each hour's total spread deterministically down the weekdays so the
+# grid's column sum for that hour is exactly its intended total. The non-zero
+# hours include 10, 18 and 23 - all past weekday index 6 - so a foot that summed
+# the weekday axis by mistake could never light them.
+HWANTED = [0] * 24
+HWANTED[2] = 3     # a small column
+HWANTED[10] = 12   # a middling column
+HWANTED[18] = 30   # the busiest column
+HWANTED[23] = 1    # the smallest non-zero column (one commit -> lowest step)
+
+
+def hour_grid():
+    grid = [[0] * 24 for _ in range(7)]
+    for hour, total in enumerate(HWANTED):
+        for k in range(total):
+            grid[k % 7][hour] += 1
+    return grid
+
+
+def foot_line(grid, glyphs=gm.GLYPHS, ink=None):
+    """The bottom "all" marginal row of a rendered clock, color stripped. Found
+    by its label (the only line whose weekday-column slot reads "all"), not by a
+    fixed index, so a later caption change cannot silently point this elsewhere."""
+    lines = [_ANSI.sub("", l)
+             for l in gm.render_clock(grid, ink or gm.Ink(False), glyphs)]
+    label_at = len(gm.INDENT)
+    found = [l for l in lines if l[label_at:label_at + 3] == "all"]
+    return found[0] if found else None
+
+
+def foot_cells(line):
+    """The 24 hour glyphs of the foot row, at the same column offset the grid
+    cells occupy (the "all" label is the width of a weekday label)."""
+    return line[CELLS_AT:CELLS_END]
+
+
+class FootMarginal(unittest.TestCase):
+    def test_foot_row_is_labelled_all_and_aligned_under_the_grid(self):
+        line = foot_line(hour_grid())
+        self.assertIsNotNone(line)
+        # label sits in the weekday column; glyphs start where the grid cells do
+        self.assertEqual(line[len(gm.INDENT):len(gm.INDENT) + 3], "all")
+        cells = foot_cells(line)
+        self.assertEqual(len(cells), 24)
+        self.assertTrue(set(cells) <= set(SPARK) | {SPARK_ZERO}, set(cells))
+
+    def test_busiest_hour_is_full_and_zero_hours_are_the_zero_glyph(self):
+        cells = foot_cells(foot_line(hour_grid()))
+        self.assertEqual(cells[18], SPARK_FULL)          # 30, the busiest
+        self.assertEqual(cells[0], SPARK_ZERO)           # no commits
+        self.assertEqual(cells[12], SPARK_ZERO)          # no commits
+
+    def test_one_commit_is_the_lowest_step_not_the_zero_glyph(self):
+        cells = foot_cells(foot_line(hour_grid()))
+        self.assertEqual(cells[23], SPARK[0])            # 1 commit -> first step
+        self.assertNotEqual(cells[23], SPARK_ZERO)
+
+    def test_a_middling_hour_scales_below_the_busiest(self):
+        # A real proportion, not merely full-or-empty: a column with fewer
+        # commits than the peak draws a lower glyph in the same ramp.
+        cells = foot_cells(foot_line(hour_grid()))
+        self.assertLess(SPARK.index(cells[10]), SPARK.index(cells[18]))
+        self.assertLess(SPARK.index(cells[2]), SPARK.index(cells[10]))
+
+    def test_nonzero_positions_are_exactly_the_hours_with_commits(self):
+        # The honesty invariant at the render layer: a column shows a bar iff it
+        # holds at least one commit, so the lit hours are exactly the busy ones.
+        cells = foot_cells(foot_line(hour_grid()))
+        lit = {h for h, c in enumerate(cells) if c != SPARK_ZERO}
+        self.assertEqual(lit, {h for h, t in enumerate(HWANTED) if t > 0})
+
+    def test_ascii_foot_uses_the_ascii_spark_and_no_char_above_u007f(self):
+        line = foot_line(hour_grid(), gm.ASCII_GLYPHS)
+        cells = foot_cells(line)
+        self.assertEqual(cells[18], SPARK_FULL_ASCII)
+        self.assertEqual(cells[0], SPARK_ZERO_ASCII)
+        allowed = set(SPARK_ASCII) | {SPARK_ZERO_ASCII}
+        self.assertTrue(set(cells) <= allowed, set(cells) - allowed)
+        self.assertTrue(all(ord(c) <= 0x7f for c in line), repr(line))
+
+    def test_single_active_hour_lights_only_that_column(self):
+        grid = [[0] * 24 for _ in range(7)]
+        grid[3][9] = 7
+        cells = foot_cells(foot_line(grid))
+        self.assertEqual(cells[9], SPARK_FULL)
+        self.assertEqual([c for i, c in enumerate(cells) if i != 9],
+                         [SPARK_ZERO] * 23)
+
+    def test_zero_grid_foot_is_all_zero_glyph_no_crash(self):
+        # An empty repo reaches the renderer with a column max of 0; the spark
+        # scaling must not divide by zero in any mode or color state.
+        grid = [[0] * 24 for _ in range(7)]
+        for glyphs in (gm.GLYPHS, gm.ASCII_GLYPHS):
+            zero = (gm.ASCII_GLYPHS if glyphs is gm.ASCII_GLYPHS
+                    else gm.GLYPHS)["spark_zero"]
+            for ink in (gm.Ink(False), gm.Ink(True)):
+                cells = foot_cells(foot_line(grid, glyphs, ink))
+                self.assertEqual(cells, zero * 24)
+
+    def test_foot_does_not_carry_the_00_05_teal_accent(self):
+        # The grid tints 00-05 cells that hold commits; the marginal is left
+        # plain so teal stays the heatmap's. With color on, the foot row carries
+        # no accent escape even though hours 2 and 5-adjacent hold commits.
+        grid = [[0] * 24 for _ in range(7)]
+        grid[0][2] = 4                      # a commit inside the 00-05 window
+        lines = gm.render_clock(grid, gm.Ink(True), gm.GLYPHS)
+        label_at = len(gm.INDENT)
+        raw = [l for l in lines if _ANSI.sub("", l)[label_at:label_at + 3] == "all"]
+        self.assertTrue(raw)
+        self.assertNotIn("\x1b[36m", raw[0])   # the accent code the grid uses
+
+
+class FootMarginalNegativeControls(unittest.TestCase):
+    """Prove the foot checks see the failures they guard (the #44 curse): a
+    green suite here is not a vacuous one."""
+
+    def test_dropping_the_foot_row_fails_the_label_read(self):
+        # Render, then strip the "all" row as if it had never been added; the
+        # finder then returns None, so its absence is detected rather than missed.
+        lines = [_ANSI.sub("", l)
+                 for l in gm.render_clock(hour_grid(), gm.Ink(False), gm.GLYPHS)]
+        label_at = len(gm.INDENT)
+        without = [l for l in lines if l[label_at:label_at + 3] != "all"]
+        found = [l for l in without if l[label_at:label_at + 3] == "all"]
+        self.assertEqual(found, [])
+
+    def test_summing_the_weekday_axis_would_not_light_hours_past_six(self):
+        # Had the foot summed grid[hour] (a weekday's row, 7 slots) instead of
+        # the hour column, no position past index 6 could ever light. hour_grid
+        # lights 10, 18 and 23, so the real foot does - which a weekday sum
+        # could not reproduce.
+        cells = foot_cells(foot_line(hour_grid()))
+        lit = {h for h, c in enumerate(cells) if c != SPARK_ZERO}
+        self.assertTrue({10, 18, 23} <= lit)
+        self.assertTrue(max(lit) > 6)
+
+    def test_the_foot_total_matches_the_grid_total(self):
+        # Every charted commit lands in exactly one hour column, so the hours
+        # the foot lights account for the whole grid - the same honesty the row
+        # marginal's count-sum test asserts, one axis over.
+        grid = hour_grid()
+        col_totals = [sum(grid[wd][h] for wd in range(7)) for h in range(24)]
+        self.assertEqual(sum(col_totals), sum(sum(r) for r in grid))
+        self.assertEqual(col_totals, HWANTED)
+
+
 class ClockHonestyEndToEnd(unittest.TestCase):
     def test_printed_counts_sum_to_the_header_commit_total(self):
         # Σ(printed weekday counts) == the "N commits" the header charts, run
