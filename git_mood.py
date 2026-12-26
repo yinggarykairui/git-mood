@@ -1504,6 +1504,23 @@ def render_clock(grid, ink, g):
         marginal = "  %s %s" % (hbar(totals[index], busiest, CLOCK_BAR, g),
                                 "{:,}".format(totals[index]).rjust(width))
         lines.append(ink.dim(INDENT + day + "  ") + "".join(cells) + marginal)
+    # The bottom marginal, under the grid, as the per-weekday bar is beside it.
+    # The row bar sums the weekday axis; this sums the hour-of-day axis - the
+    # one the nocturnal/after-hours tags are computed from, yet the grid never
+    # totals on screen. One cell per hour, aligned under the heatmap, drawn in
+    # the tempo panel's vertical spark ramp (▁..█) rather than the heatmap
+    # squares or the row bar's horizontal fill, so the three marginals never
+    # read as one another; scaled to the busiest hour-column, so the busiest
+    # hour fills exactly as the busiest weekday's row bar does. Left plain, like
+    # the row bar, so the 00-05 teal stays the heatmap's. The "all" label sits
+    # in the weekday column, reading as the column-sum row of the Mon..Sun
+    # table. spark_glyph guards zero (an empty column is the low-ink zero glyph,
+    # not the shortest bar) and an empty grid (col_top 0) the same way the cell
+    # ramp does, so no mode or ink divides by zero.
+    col_totals = [sum(grid[wd][hour] for wd in range(7)) for hour in range(24)]
+    col_top = max(col_totals)
+    foot = "".join(spark_glyph(value, col_top, g) for value in col_totals)
+    lines.append(ink.dim(INDENT + "all" + "  ") + foot)
     # The "teal = 00-05" clause prints only when something is actually tinted
     # (color emitted is necessary but not sufficient), so `tinted` tests the
     # same condition the loop tints on. The clause costs 15 cells and drops
@@ -1522,6 +1539,10 @@ def render_clock(grid, ink, g):
     # own total, and the busiest weekday is the one drawn full.
     lines.append(ink.dim(INDENT + "row bar" + g["sep"]
                          + "that weekday's own total" + g["sep"]
+                         + "busiest fills"))
+    # And name the bottom row the same way: each hour summed down the week.
+    lines.append(ink.dim(INDENT + 'the "all" row' + g["sep"]
+                         + "each hour's total across the week" + g["sep"]
                          + "busiest fills"))
     return lines
 
