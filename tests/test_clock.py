@@ -439,14 +439,33 @@ class FootMarginalNegativeControls(unittest.TestCase):
         self.assertTrue({10, 18, 23} <= lit)
         self.assertTrue(max(lit) > 6)
 
-    def test_the_foot_total_matches_the_grid_total(self):
-        # Every charted commit lands in exactly one hour column, so the hours
-        # the foot lights account for the whole grid - the same honesty the row
-        # marginal's count-sum test asserts, one axis over.
+    def test_every_weekday_is_summed_into_its_column(self):
+        # Drop any single weekday from the column sum and an hour fed only by
+        # that weekday goes dark, so each of the seven must be summed. Hour wd is
+        # lit solely by weekday wd, so all seven columns must light; this catches
+        # a range(7) that lost an endpoint - the Sunday-at-index-6 off-by-one a
+        # k%7-spread fixture would hide, since there every hour has another
+        # weekday to fall back on.
+        grid = [[0] * 24 for _ in range(7)]
+        for wd in range(7):
+            grid[wd][wd] = 3
+        cells = foot_cells(foot_line(grid))
+        for wd in range(7):
+            self.assertNotEqual(cells[wd], SPARK_ZERO,
+                                "hour %d, lit only by weekday %d, went dark"
+                                % (wd, wd))
+
+    def test_the_rendered_busiest_hour_is_the_grids_true_argmax(self):
+        # A render-layer honesty check that actually drives render_clock (unlike
+        # a bare data recomputation): the one column the foot fills solid is the
+        # hour the grid itself counts busiest, computed independently here. A
+        # renderer scaling against the wrong maximum would fill the wrong hour.
         grid = hour_grid()
         col_totals = [sum(grid[wd][h] for wd in range(7)) for h in range(24)]
-        self.assertEqual(sum(col_totals), sum(sum(r) for r in grid))
-        self.assertEqual(col_totals, HWANTED)
+        self.assertEqual(col_totals, HWANTED)         # the fixture is as intended
+        cells = foot_cells(foot_line(grid))
+        self.assertEqual(cells[col_totals.index(max(col_totals))], SPARK_FULL)
+        self.assertEqual(cells.count(SPARK_FULL), 1)  # the peak is unique here
 
 
 class ClockHonestyEndToEnd(unittest.TestCase):
