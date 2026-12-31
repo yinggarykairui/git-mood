@@ -1544,6 +1544,23 @@ def render_clock(grid, ink, g):
     lines.append(ink.dim(INDENT + 'the "all" row' + g["sep"]
                          + "each hour's total across the week" + g["sep"]
                          + "busiest fills"))
+    # The weekday marginal carries each row's own total inline; the 24-wide
+    # hour marginal cannot, so its one number - the busiest hour's total down
+    # the week - is named here, as tempo names its peak column. Tie-guarded the
+    # same way: on a flat hour profile every hour ties and max() would pick
+    # 00:00, reading as a pre-dawn habit that isn't there. Skipped when the
+    # window holds nothing (col_top 0), since the panel then shows only zeros.
+    if col_top:
+        peak = "{:,}".format(col_top)
+        tied = [hour for hour, value in enumerate(col_totals) if value == col_top]
+        if len(tied) == 1:
+            hour_line = "busiest %s at %02d:00" % (peak, tied[0])
+        elif len(tied) == 24:
+            hour_line = "every hour holds %s" % peak
+        else:
+            hour_line = "busiest %s, tied across %s" % (peak,
+                                                        count(len(tied), "hour"))
+        lines.append(ink.dim(INDENT + hour_line))
     return lines
 
 
