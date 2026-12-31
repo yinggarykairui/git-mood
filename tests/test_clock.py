@@ -468,6 +468,126 @@ class FootMarginalNegativeControls(unittest.TestCase):
         self.assertEqual(cells.count(SPARK_FULL), 1)  # the peak is unique here
 
 
+# The per-hour busiest-count caption (day 132): the 24-wide foot marginal
+# cannot carry a number under each column the way each weekday row carries its
+# own total, so the hour axis's one number - the busiest hour's total down the
+# week - is named in a caption line, as tempo names its peak column. Single
+# busiest hour -> "busiest N at HH:00"; a tie -> "busiest N, tied across M
+# hours" (never a single HH:00, which would invent a habit that isn't there);
+# all 24 equal -> "every hour holds N"; an empty window -> no line at all.
+# --------------------------------------------------------------------------
+
+_BUSIEST_AT = re.compile(r"^busiest ([\d,]+) at (\d\d):00$")
+
+
+def busiest_hour_line(grid, glyphs=gm.GLYPHS, ink=None):
+    """The busiest-hour caption line of a rendered clock, color stripped, found
+    by its own shape (after the indent it opens 'busiest <n>' or 'every hour
+    holds <n>') so the two 'busiest fills' caption lines never match it. None
+    when the renderer emits no such line (an empty window)."""
+    lines = [_ANSI.sub("", l)
+             for l in gm.render_clock(grid, ink or gm.Ink(False), glyphs)]
+    body = [l[len(gm.INDENT):] for l in lines]
+    found = [l for l in body
+             if re.match(r"^busiest \d", l) or l.startswith("every hour holds ")]
+    return found[0] if found else None
+
+
+class BusiestHourCaption(unittest.TestCase):
+    def test_single_busiest_hour_names_its_count_and_hour(self):
+        # hour_grid's column max is 30 at hour 18 (HWANTED[18]); the caption
+        # reads it back as a grouped count and a zero-padded 24h clock time.
+        line = busiest_hour_line(hour_grid())
+        self.assertIsNotNone(line)
+        m = _BUSIEST_AT.match(line)
+        self.assertIsNotNone(m, repr(line))
+        self.assertEqual(m.group(1), "30")
+        self.assertEqual(m.group(2), "18")
+
+    def test_count_and_hour_are_the_grids_true_column_argmax(self):
+        # Honesty at the render layer, computed independently and driven through
+        # render_clock: a caption off the wrong axis (a weekday total) or the
+        # wrong hour would disagree with the column sums here.
+        grid = hour_grid()
+        col_totals = [sum(grid[wd][h] for wd in range(7)) for h in range(24)]
+        m = _BUSIEST_AT.match(busiest_hour_line(grid))
+        self.assertEqual(int(m.group(1).replace(",", "")), max(col_totals))
+        self.assertEqual(int(m.group(2)), col_totals.index(max(col_totals)))
+
+    def test_the_named_hour_is_the_one_drawn_full_in_the_foot(self):
+        # The caption and the solid foot cell must agree on which hour is peak.
+        grid = hour_grid()
+        hour = int(_BUSIEST_AT.match(busiest_hour_line(grid)).group(2))
+        self.assertEqual(foot_cells(foot_line(grid))[hour], SPARK_FULL)
+
+    def test_grouped_count_passes_a_thousand(self):
+        # Four digits group like every other number on the page (header, tempo).
+        grid = [[0] * 24 for _ in range(7)]
+        for wd in range(7):
+            grid[wd][18] = 200          # 1,400 at hour 18
+        m = _BUSIEST_AT.match(busiest_hour_line(grid))
+        self.assertEqual(m.group(1), "1,400")
+
+    def test_a_tie_is_named_as_a_tie_not_a_single_hour(self):
+        # Two hours share the column max: the caption must not claim one HH:00,
+        # which would read as a habit the repo does not have.
+        grid = [[0] * 24 for _ in range(7)]
+        grid[0][9] = 5
+        grid[0][21] = 5                 # 9:00 and 21:00 tie at 5
+        line = busiest_hour_line(grid)
+        self.assertIsNone(_BUSIEST_AT.match(line), repr(line))
+        self.assertEqual(line, "busiest 5, tied across 2 hours")
+
+    def test_every_hour_equal_reads_as_every_hour_holds(self):
+        # A perfectly flat hour profile: all 24 columns tie, so no single hour
+        # is "busiest" - the caption says so rather than picking 00:00.
+        grid = [[0] * 24 for _ in range(7)]
+        for h in range(24):
+            grid[0][h] = 4
+        self.assertEqual(busiest_hour_line(grid), "every hour holds 4")
+
+    def test_empty_window_emits_no_busiest_line_and_does_not_crash(self):
+        # col_top is 0; the panel shows only zeros, so there is no busiest hour
+        # to name. No line, no divide-by-zero, in either glyph set and color.
+        grid = [[0] * 24 for _ in range(7)]
+        for glyphs in (gm.GLYPHS, gm.ASCII_GLYPHS):
+            for ink in (gm.Ink(False), gm.Ink(True)):
+                self.assertIsNone(busiest_hour_line(grid, glyphs, ink))
+
+    def test_caption_is_pure_ascii_in_both_glyph_sets(self):
+        for glyphs in (gm.GLYPHS, gm.ASCII_GLYPHS):
+            line = busiest_hour_line(hour_grid(), glyphs)
+            self.assertTrue(all(ord(c) <= 0x7f for c in line), repr(line))
+
+
+class BusiestHourCaptionNegativeControls(unittest.TestCase):
+    """Prove the caption checks see the failures they guard (the #44 curse)."""
+
+    def test_finder_rejects_the_two_busiest_fills_caption_lines(self):
+        # The 'row bar ... busiest fills' and 'the "all" row ... busiest fills'
+        # lines both contain "busiest"; the finder keys on the line opening, so
+        # neither is mistaken for the counted caption. Prove it by stripping the
+        # real caption and confirming nothing else is picked up in its place.
+        grid = hour_grid()
+        lines = [_ANSI.sub("", l)
+                 for l in gm.render_clock(grid, gm.Ink(False), gm.GLYPHS)]
+        kept = [l for l in lines
+                if not re.match(r"^busiest \d", l[len(gm.INDENT):])]
+        body = [l[len(gm.INDENT):] for l in kept]
+        self.assertFalse([l for l in body if re.match(r"^busiest \d", l)])
+        # the two decorative lines survive the strip, so they were never it
+        self.assertTrue(any(l.endswith("busiest fills") for l in body))
+
+    def test_a_weekday_total_would_not_match_the_column_count(self):
+        # Had the caption named a weekday row total instead of the hour column
+        # sum, it would differ from the column argmax: in hour_grid the busiest
+        # hour column is 30 while no weekday row total equals it.
+        grid = hour_grid()
+        weekday_totals = [sum(row) for row in grid]
+        m = _BUSIEST_AT.match(busiest_hour_line(grid))
+        self.assertNotIn(int(m.group(1)), weekday_totals)
+
+
 class ClockHonestyEndToEnd(unittest.TestCase):
     def test_printed_counts_sum_to_the_header_commit_total(self):
         # Σ(printed weekday counts) == the "N commits" the header charts, run
