@@ -1414,6 +1414,38 @@ def per_week(total, nweeks):
     return "%.1f" % average
 
 
+def longest_quiet(columns):
+    """The longest *interior* run of empty (zero-commit) columns in the tempo
+    chart: one bounded by a non-empty column on **both** sides. Returns
+    ``(weeks, first_week_index, ties)`` for the longest such run, or ``None``
+    when there is none.
+
+    Interior only, on purpose. A leading run is the window opening before the
+    work began, not a lull; a trailing run is the repo being quiet *now*, which
+    the `dormant` tag and the streaks "current" line already name - so naming
+    either here would restate a fact shown elsewhere (the hazard #175 item 5
+    records). ``weeks`` sums the run's column spans; an empty column sums to
+    zero, so every week it covers truly had no commits, and the count is honest
+    at both the one-week and the bucketed (size>1) scale. ``ties`` is how many
+    distinct runs share that longest length, so the caller drops the start date
+    when a single week cannot be pointed at - exactly as the peak caption drops
+    its position when the peak is tied.
+    """
+    nonempty = [i for i, c in enumerate(columns) if c[2] > 0]
+    if len(nonempty) < 2:
+        return None                      # no interior region to hold a lull
+    runs = []                            # (weeks, first week index of the run)
+    for a, b in zip(nonempty, nonempty[1:]):
+        if b - a > 1:                    # empty columns strictly between a, b
+            gap = columns[a + 1:b]
+            runs.append((sum(n for _, n, _ in gap), gap[0][0]))
+    if not runs:
+        return None
+    longest = max(weeks for weeks, _ in runs)
+    tied = [r for r in runs if r[0] == longest]
+    return longest, tied[0][1], len(tied)
+
+
 def render_tempo(weekly, start, clamped, today, ink, g):
     nweeks = len(weekly)
     size = int(math.ceil(nweeks / float(SPARK_COLS)))
@@ -1456,6 +1488,22 @@ def render_tempo(weekly, start, clamped, today, ink, g):
                 % (width, g["sep"], per_week(sum(weekly), nweeks))),
         ink.dim(INDENT + peak_line),
     ]
+    # The peak line names the chart's busiest column; this names its longest
+    # interior lull - the quiet the chart draws as blank columns but never
+    # counted. Printed only at two weeks or more: a lone interior empty week
+    # is ordinary cadence, not a stretch worth a caption (and at size>1 an
+    # interior column already spans >=2 weeks, so the gate only filters the
+    # one-week case). The start date is dropped on a tie, as the peak's is.
+    quiet = longest_quiet(columns)
+    if quiet and quiet[0] >= 2:
+        gap, first, ties = quiet
+        if ties == 1:
+            when = (start + timedelta(days=7 * first)).isoformat()
+            quiet_line = "longest quiet stretch %s from %s" % (count(gap,
+                                                               "week"), when)
+        else:
+            quiet_line = "longest quiet stretch %s" % count(gap, "week")
+        lines.append(ink.dim(INDENT + quiet_line))
     # The newest bar is drawn at full height from a span that has not
     # finished, so the caption says how much has elapsed - measured on the
     # column, not the week. The "rate divides by whole weeks" clause is the
