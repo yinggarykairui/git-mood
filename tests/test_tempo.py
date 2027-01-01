@@ -18,7 +18,7 @@ guard rather than passing vacuously.
 import os
 import sys
 import unittest
-from datetime import date
+from datetime import date, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -36,6 +36,13 @@ TODAY = date(2026, 12, 17)
 def cols(values):
     """spark_bars reads only each column's third field (the commit count)."""
     return [(0, 1, v) for v in values]
+
+
+def icols(values):
+    """One-week columns with *real* first-week indices. longest_quiet reads
+    the first field (cols() zeroes it, which spark_bars does not care about),
+    so its tests build columns this way: column i is week i."""
+    return [(i, 1, v) for i, v in enumerate(values)]
 
 
 def filled_cells(column_chars, zero):
@@ -194,8 +201,95 @@ class WidthBound(unittest.TestCase):
                                      % row)
 
 
+class QuietStretch(unittest.TestCase):
+    """The tempo panel names its longest *interior* lull - the quiet the
+    sparkline draws as blank columns but, before this, never counted. Interior
+    only: a leading run (the window opens before the work) and a trailing run
+    (the dormant tag and the streaks "current" line own that) are not named.
+    """
+
+    def quiet_line(self, weekly, clamped=0, g=None):
+        lines = gm.render_tempo(weekly, START, clamped, TODAY, gm.Ink(False),
+                                g or gm.GLYPHS)
+        found = [ln for ln in lines if "quiet stretch" in ln]
+        self.assertLessEqual(len(found), 1, "more than one quiet line: %r"
+                             % found)
+        return found[0].strip() if found else None
+
+    def test_interior_lull_is_named_with_its_start_week(self):
+        # busy, three empty weeks, busy: the run begins at week 2.
+        line = self.quiet_line([5, 2, 0, 0, 0, 7, 3] + [1] * 19)
+        when = (START + timedelta(days=7 * 2)).isoformat()
+        self.assertEqual(line, "longest quiet stretch 3 weeks from %s" % when)
+
+    def test_leading_run_is_not_named(self):
+        # Empty weeks before the first commit are the window opening early,
+        # not a lull. No interior column precedes them.
+        self.assertIsNone(self.quiet_line([0, 0, 0, 0, 5, 2, 7] + [1] * 19))
+
+    def test_trailing_run_is_not_named(self):
+        # Empty weeks after the last commit are "quiet now" - the dormant tag
+        # and the streaks current line already say so.
+        self.assertIsNone(self.quiet_line([5, 2, 7, 3] + [0] * 22))
+
+    def test_one_week_interior_gap_is_gated_out(self):
+        # A lone interior empty week is ordinary cadence, not a stretch.
+        self.assertIsNone(self.quiet_line([5, 0, 7] + [1] * 23))
+
+    def test_tie_drops_the_start_date(self):
+        # Two interior runs of equal longest length: no single week to point
+        # at, so the length prints without a date (as the peak caption does).
+        line = self.quiet_line([5, 0, 0, 7, 3, 0, 0, 9] + [1] * 18)
+        self.assertEqual(line, "longest quiet stretch 2 weeks")
+        self.assertNotIn("from", line)
+
+    def test_fully_busy_repo_has_no_quiet_line(self):
+        self.assertIsNone(self.quiet_line([3] * 26))
+
+    def test_the_longest_of_several_lulls_wins(self):
+        # A 2-week interior lull (weeks 1-2) and a longer 4-week one (weeks
+        # 4-7): the 4-week run is named, at its own start week, not the
+        # earlier run's.
+        line = self.quiet_line([5, 0, 0, 6, 0, 0, 0, 0, 7] + [1] * 17)
+        when = (START + timedelta(days=7 * 4)).isoformat()
+        self.assertEqual(line, "longest quiet stretch 4 weeks from %s" % when)
+
+    def test_quiet_line_stays_within_80_cells(self):
+        # A long interior lull with a date, at color and ascii, both bound.
+        for g in (gm.GLYPHS, gm.ASCII_GLYPHS):
+            weekly = [9] + [0] * 300 + [9] + [1] * 30
+            lines = gm.render_tempo(weekly, START, 0, TODAY, gm.Ink(False), g)
+            for line in lines:
+                self.assertLessEqual(gm.display_width(line), 80, line)
+            self.assertTrue(any("quiet stretch" in ln for ln in lines))
+
+    def test_helper_interior_predicate_over_buckets(self):
+        # longest_quiet reads the drawn columns, so at size>1 an empty column
+        # is >=2 empty weeks and its week count sums the spans. Here weeks 6-14
+        # (three size-3 columns) are the interior lull -> 9 weeks from week 6.
+        weekly = [0] + [3, 4, 5] + [0] * 12 + [6, 7] + [0] * 111
+        cols_ = gm.bucket_columns(weekly, 3)
+        self.assertEqual(gm.longest_quiet(cols_), (9, 6, 1))
+
+
 class NegativeControls(unittest.TestCase):
     """A green suite above means these checks ran, not that they are vacuous."""
+
+    def test_interior_predicate_is_not_vacuous(self):
+        # longest_quiet must return None for leading/trailing/none and a real
+        # run for an interior lull, or QuietStretch above would pass by always
+        # seeing None. (#44: prove the check can see what it guards.)
+        self.assertIsNone(gm.longest_quiet(icols([0, 0, 5, 3, 1])))  # leading
+        self.assertIsNone(gm.longest_quiet(icols([5, 3, 1, 0, 0])))  # trailing
+        self.assertIsNone(gm.longest_quiet(icols([5, 5, 5])))        # no gap
+        self.assertEqual(gm.longest_quiet(icols([5, 0, 0, 5])),
+                         (2, 1, 1))                                  # interior
+
+    def test_one_week_gap_is_seen_by_the_helper_and_gated_by_the_caption(self):
+        # The helper reports the 1-week interior run (so it is not blind); the
+        # >=2 gate in render_tempo is what suppresses the line. Remove the gate
+        # and the caption would appear - this pins where the suppression lives.
+        self.assertEqual(gm.longest_quiet(icols([5, 0, 7, 1])), (1, 1, 1))
 
     def test_filled_cells_ignores_blanks_and_zero_glyph(self):
         self.assertEqual(filled_cells(["█", " ", ZERO, "▂"], ZERO), 2)
